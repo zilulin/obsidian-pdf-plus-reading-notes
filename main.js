@@ -6,6 +6,7 @@ const DEFAULT_SETTINGS = {
   readingFolder: '阅读文件',
   autoCreateOnPdfOpen: true,
   reuseNotePane: true,
+  singlePdfPane: true,
   onlyWhenPdfPlusAutoEnabled: true,
   notifyOnCreate: true
 };
@@ -463,6 +464,7 @@ class PdfPlusReadingNotesPlugin extends Plugin {
     this.settings.readingFolder = cleanFolderPath(this.settings.readingFolder);
     this.settings.autoCreateOnPdfOpen = this.settings.autoCreateOnPdfOpen !== false;
     this.settings.reuseNotePane = this.settings.reuseNotePane !== false;
+    this.settings.singlePdfPane = this.settings.singlePdfPane !== false;
     this.settings.onlyWhenPdfPlusAutoEnabled = this.settings.onlyWhenPdfPlusAutoEnabled !== false;
     this.settings.notifyOnCreate = this.settings.notifyOnCreate !== false;
   }
@@ -742,6 +744,39 @@ class PdfPlusReadingNotesPlugin extends Plugin {
     }
     return noteLeaf;
   }
+  getPdfLeaves() {
+    try {
+      return this.app.workspace.getLeavesOfType('pdf')
+        .filter((leaf) => leaf.view && leaf.view.file && this.isPdfFile(leaf.view.file));
+    } catch (err) {
+      return [];
+    }
+  }
+
+  chooseCanonicalPdfLeaf(activePdfLeaf) {
+    const leaves = this.getPdfLeaves();
+    if (this.pdfLeaf && leaves.includes(this.pdfLeaf)) return this.pdfLeaf;
+    if (leaves.length > 1) {
+      let best = leaves[0];
+      let bestX = Infinity;
+      for (const leaf of leaves) {
+        let x = Infinity;
+        try {
+          const rect = leaf.containerEl && typeof leaf.containerEl.getBoundingClientRect === 'function'
+            ? leaf.containerEl.getBoundingClientRect()
+            : null;
+          if (rect) x = rect.left;
+        } catch (err) { /* ignore */ }
+        if (x < bestX) {
+          bestX = x;
+          best = leaf;
+        }
+      }
+      return best;
+    }
+    return activePdfLeaf;
+  }
+
   async handleActiveLeafChange() {
     if (this.focusGuard) return;
     const activeFile = this.app.workspace.getActiveFile();
@@ -756,8 +791,24 @@ class PdfPlusReadingNotesPlugin extends Plugin {
     if (!this.isPdfFile(activeFile)) return;
     if (!activeLeaf || !activeLeaf.view || !activeLeaf.view.file || activeLeaf.view.file.path !== activeFile.path) return;
 
-    const pdfLeaf = activeLeaf;
-    const replacedNoteLeaf = (this.noteLeaf && this.noteLeaf === activeLeaf) ? this.noteLeaf : null;
+    const activePdfLeaf = activeLeaf;
+    const pdfLeaves = this.getPdfLeaves();
+    let canonicalPdfLeaf = activePdfLeaf;
+    let replacedNoteLeaf = null;
+    let extraPdfLeaf = null;
+
+    if (this.settings.singlePdfPane) {
+      canonicalPdfLeaf = this.chooseCanonicalPdfLeaf(activePdfLeaf);
+      if (canonicalPdfLeaf !== activePdfLeaf) {
+        if (this.noteLeaf && activePdfLeaf === this.noteLeaf) {
+          replacedNoteLeaf = activePdfLeaf;
+        } else {
+          extraPdfLeaf = activePdfLeaf;
+        }
+      }
+    } else if (this.noteLeaf && this.noteLeaf === activePdfLeaf) {
+      replacedNoteLeaf = activePdfLeaf;
+    }
 
     if (this.settings.onlyWhenPdfPlusAutoEnabled) {
       const enabled = await this.isPdfPlusAutoEnabled();
@@ -769,46 +820,61 @@ class PdfPlusReadingNotesPlugin extends Plugin {
       const result = await this.ensureReadingNote(activeFile, { createIfMissing: true });
       if (!result) return;
 
-      // Case: the user clicked the reading note pane, then clicked a new PDF in the
-      // file explorer. Obsidian replaced the note in that pane with the new PDF.
-      // Restore the two-pane layout by moving the new PDF to the existing PDF pane
-      // and showing the new reading note in the note pane again.
-      if (replacedNoteLeaf) {
-        let oldPdfLeaf = null;
+      // The new PDF was opened in a different pane than the canonical PDF pane.
+      // Move it into the canonical PDF pane, clean up the extra pane, and keep
+      // using the single reading-note pane.
+      if (canonicalPdfLeaf !== activePdfLeaf) {
+        this.focusGuard = true;
         try {
-          const pdfLeaves = this.app.workspace.getLeavesOfType('pdf') || [];
-          const candidates = pdfLeaves.filter((leaf) => leaf !== pdfLeaf && leaf.view && leaf.view.file && this.isPdfFile(leaf.view.file));
-          oldPdfLeaf = candidates.find((leaf) => leaf === this.pdfLeaf) || candidates[0] || null;
-        } catch (err) { oldPdfLeaf = null; }
-        if (oldPdfLeaf) {
-          this.focusGuard = true;
           try {
-            await oldPdfLeaf.openFile(activeFile, { active: true });
-            await replacedNoteLeaf.openFile(result.note, { active: true });
-            this.pdfLeaf = oldPdfLeaf;
-            this.noteLeaf = replacedNoteLeaf;
-            if (typeof this.app.workspace.setActiveLeaf === 'function') {
-              this.app.workspace.setActiveLeaf(oldPdfLeaf, { focus: true });
+            if (canonicalPdfLeaf.view && canonicalPdfLeaf.view.file && canonicalPdfLeaf.view.file.path !== activeFile.path) {
+              await canonicalPdfLeaf.openFile(activeFile, { active: true });
             }
-            return;
           } catch (err) {
-            console.warn('[pdf-plus-reading-notes] could not restore PDF/note layout', err);
-          } finally {
-            setTimeout(() => { this.focusGuard = false; }, 0);
+            console.warn('[pdf-plus-reading-notes] could not move PDF into canonical pane', err);
           }
+          if (extraPdfLeaf) {
+            try {
+              if (typeof extraPdfLeaf.detach === 'function') extraPdfLeaf.detach();
+            } catch (err) { /* ignore */ }
+          }
+          if (replacedNoteLeaf) {
+            try {
+              await replacedNoteLeaf.openFile(result.note, { active: true });
+              this.noteLeaf = replacedNoteLeaf;
+            } catch (err) {
+              console.warn('[pdf-plus-reading-notes] could not reopen note in replaced pane', err);
+            }
+          } else {
+            const alreadyOpen = this.app.workspace.getLeavesOfType('markdown')
+              .some((leaf) => leaf.view && leaf.view.file && leaf.view.file.path === result.note.path);
+            if (!alreadyOpen) {
+              await this.openNoteBesidePdf(activeFile, result.note, canonicalPdfLeaf, false);
+            } else {
+              const reusable = this.findReusableNoteLeaf();
+              if (reusable && reusable.view && reusable.view.file && reusable.view.file.path !== result.note.path && typeof reusable.openFile === 'function') {
+                await reusable.openFile(result.note, { active: true });
+                this.noteLeaf = reusable;
+              }
+            }
+          }
+          this.pdfLeaf = canonicalPdfLeaf;
+          if (typeof this.app.workspace.setActiveLeaf === 'function') {
+            this.app.workspace.setActiveLeaf(canonicalPdfLeaf, { focus: true });
+          }
+          return;
+        } finally {
+          setTimeout(() => { this.focusGuard = false; }, 0);
         }
       }
 
+      this.pdfLeaf = canonicalPdfLeaf;
       const alreadyOpen = this.app.workspace.getLeavesOfType('markdown')
         .some((leaf) => leaf.view && leaf.view.file && leaf.view.file.path === result.note.path);
-      if (alreadyOpen) {
-        this.pdfLeaf = pdfLeaf;
-        return;
-      }
-      this.pdfLeaf = pdfLeaf;
+      if (alreadyOpen) return;
       this.focusGuard = true;
       try {
-        await this.openNoteBesidePdf(activeFile, result.note, pdfLeaf, false);
+        await this.openNoteBesidePdf(activeFile, result.note, canonicalPdfLeaf, false);
       } finally {
         setTimeout(() => { this.focusGuard = false; }, 0);
       }
@@ -875,6 +941,16 @@ class PdfPlusReadingNotesSettingTab extends PluginSettingTab {
         .setValue(this.plugin.settings.reuseNotePane)
         .onChange(async (value) => {
           this.plugin.settings.reuseNotePane = value;
+          await this.plugin.saveSettings();
+        }));
+
+    new Setting(containerEl)
+      .setName('只保留一个 PDF 分屏')
+      .setDesc('打开新 PDF 时把它放进同一个 PDF 分屏，并关闭额外拆出来的 PDF 分屏，避免窗口越拆越多；关闭后允许并排打开多个 PDF')
+      .addToggle((toggle) => toggle
+        .setValue(this.plugin.settings.singlePdfPane)
+        .onChange(async (value) => {
+          this.plugin.settings.singlePdfPane = value;
           await this.plugin.saveSettings();
         }));
 
