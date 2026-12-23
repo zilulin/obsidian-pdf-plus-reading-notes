@@ -5,6 +5,7 @@ const { Plugin, PluginSettingTab, Setting, Notice, loadPdfJs, normalizePath } = 
 const DEFAULT_SETTINGS = {
   readingFolder: '阅读文件',
   autoCreateOnPdfOpen: true,
+  reuseNotePane: true,
   onlyWhenPdfPlusAutoEnabled: true,
   notifyOnCreate: true
 };
@@ -432,6 +433,7 @@ class PdfPlusReadingNotesPlugin extends Plugin {
     await this.loadSettings();
     this.handlingPdfPaths = new Set();
     this.focusGuard = false;
+    this.noteLeaf = null;
 
     this.addSettingTab(new PdfPlusReadingNotesSettingTab(this.app, this));
 
@@ -459,6 +461,7 @@ class PdfPlusReadingNotesPlugin extends Plugin {
     this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
     this.settings.readingFolder = cleanFolderPath(this.settings.readingFolder);
     this.settings.autoCreateOnPdfOpen = this.settings.autoCreateOnPdfOpen !== false;
+    this.settings.reuseNotePane = this.settings.reuseNotePane !== false;
     this.settings.onlyWhenPdfPlusAutoEnabled = this.settings.onlyWhenPdfPlusAutoEnabled !== false;
     this.settings.notifyOnCreate = this.settings.notifyOnCreate !== false;
   }
@@ -655,10 +658,46 @@ class PdfPlusReadingNotesPlugin extends Plugin {
     return { note, created: true };
   }
 
+  findReusableNoteLeaf() {
+    const leaves = this.app.workspace.getLeavesOfType('markdown');
+    if (this.noteLeaf && leaves.includes(this.noteLeaf)) return this.noteLeaf;
+    for (const leaf of leaves) {
+      if (leaf.__pdfPlusReadingNotesOwned) return leaf;
+    }
+    for (const leaf of leaves) {
+      const file = leaf.view && leaf.view.file;
+      if (!file) continue;
+      const cache = this.app.metadataCache.getFileCache(file);
+      const fm = cache && cache.frontmatter;
+      if (fm && (typeof fm['pdf-source'] === 'string' || typeof fm['annotation-target'] === 'string')) return leaf;
+    }
+    return null;
+  }
+
   async openNoteBesidePdf(pdfFile, noteFile, pdfLeaf, focusNote) {
     const leaves = this.app.workspace.getLeavesOfType('markdown');
     let noteLeaf = leaves.find((leaf) => leaf.view && leaf.view.file && leaf.view.file.path === noteFile.path) || null;
+
+    if (!noteLeaf && this.settings.reuseNotePane) {
+      noteLeaf = this.findReusableNoteLeaf();
+      if (noteLeaf) {
+        noteLeaf.__pdfPlusReadingNotesOwned = true;
+        this.noteLeaf = noteLeaf;
+        if (typeof noteLeaf.openFile === 'function') {
+          await noteLeaf.openFile(noteFile, { active: true });
+        }
+        if (!focusNote && pdfLeaf && typeof this.app.workspace.setActiveLeaf === 'function') {
+          this.app.workspace.setActiveLeaf(pdfLeaf, { focus: true });
+        }
+        return noteLeaf;
+      }
+    }
+
     if (noteLeaf) {
+      if (this.settings.reuseNotePane) {
+        noteLeaf.__pdfPlusReadingNotesOwned = true;
+        this.noteLeaf = noteLeaf;
+      }
       if (focusNote && typeof this.app.workspace.setActiveLeaf === 'function') {
         this.app.workspace.setActiveLeaf(noteLeaf, { focus: true });
       }
@@ -680,6 +719,10 @@ class PdfPlusReadingNotesPlugin extends Plugin {
       }
     }
     if (!noteLeaf) return null;
+    if (this.settings.reuseNotePane) {
+      noteLeaf.__pdfPlusReadingNotesOwned = true;
+      this.noteLeaf = noteLeaf;
+    }
     if (typeof noteLeaf.openFile === 'function') {
       await noteLeaf.openFile(noteFile, { active: true });
     }
@@ -688,7 +731,6 @@ class PdfPlusReadingNotesPlugin extends Plugin {
     }
     return noteLeaf;
   }
-
   async handleActiveLeafChange() {
     if (this.focusGuard) return;
     if (!this.settings.autoCreateOnPdfOpen) return;
@@ -768,6 +810,16 @@ class PdfPlusReadingNotesSettingTab extends PluginSettingTab {
         .setValue(this.plugin.settings.autoCreateOnPdfOpen)
         .onChange(async (value) => {
           this.plugin.settings.autoCreateOnPdfOpen = value;
+          await this.plugin.saveSettings();
+        }));
+
+    new Setting(containerEl)
+      .setName('复用同一个阅读笔记分屏')
+      .setDesc('开启后，打开不同 PDF 时复用同一个 Markdown 分屏显示阅读笔记，不再每次多拆一个窗口；关闭则每次新建分屏')
+      .addToggle((toggle) => toggle
+        .setValue(this.plugin.settings.reuseNotePane)
+        .onChange(async (value) => {
+          this.plugin.settings.reuseNotePane = value;
           await this.plugin.saveSettings();
         }));
 
