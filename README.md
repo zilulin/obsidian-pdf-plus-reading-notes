@@ -14,7 +14,7 @@ PDF++'s Auto-paste pastes annotation links into an already-open Markdown file (t
 - Settings → **阅读笔记文件夹**: where new reading notes are created (default `阅读文件`).
 - Settings → **打开 PDF 时自动创建/打开阅读笔记** (default on).
 - Settings → **复用同一个阅读笔记分屏** (default on): reuses a single Markdown pane for reading notes so opening multiple PDFs does not keep splitting the workspace.
-- Settings → **仅在 PDF++ 开启自动复制/粘贴时生效** (default on): detects PDF++'s `autoCopy` / `autoFocus` / `autoPaste` settings.
+- Settings → **仅在 PDF++ 开启自动复制/粘贴时生效** (default on): detects PDF++'s `autoCopy` / `autoFocus` / `autoPaste` settings. Turn it off if you want opening any PDF to create/open its reading note regardless of PDF++ auto settings.
 - Settings → **创建后提示** (default on).
 - Command palette: `PDF++ Reading Notes: 为当前 PDF 创建或打开阅读笔记` — manually create/open the paired note for the active PDF even when PDF++ auto mode is off.
 - New notes are named from the paper's extracted title (metadata `Title`, skipping journal names, else first-page layout; same extractor as PDF Auto Annotate), with collision suffixes ` (2)`, ...
@@ -29,6 +29,7 @@ PDF++'s Auto-paste pastes annotation links into an already-open Markdown file (t
 - Existing notes with `annotation-target` (from the older Annotator workflow) or `pdf-source` in the reading folder are recognized and reused, so no duplicate note is created.
 - If a paired note is already open in a tab, the plugin does not open another split; it leaves the workspace alone.
 - By default a single dedicated reading-note pane is reused for different PDFs; opening a new paper replaces the note shown in that pane instead of creating a new split. Turn off **复用同一个阅读笔记分屏** to revert to creating a new split each time.
+- If you click the reading-note pane and then open a new PDF (so Obsidian replaces the note pane with the PDF), the plugin restores the two-pane layout: the new PDF is moved into the existing PDF pane and the new reading note is opened in the note pane, without creating extra splits.
 
 ## Requirements
 

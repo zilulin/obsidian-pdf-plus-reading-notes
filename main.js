@@ -434,6 +434,7 @@ class PdfPlusReadingNotesPlugin extends Plugin {
     this.handlingPdfPaths = new Set();
     this.focusGuard = false;
     this.noteLeaf = null;
+    this.pdfLeaf = null;
 
     this.addSettingTab(new PdfPlusReadingNotesSettingTab(this.app, this));
 
@@ -658,6 +659,16 @@ class PdfPlusReadingNotesPlugin extends Plugin {
     return { note, created: true };
   }
 
+  isReadingNoteFile(file) {
+    if (!this.isMarkdownFile(file)) return false;
+    try {
+      const cache = this.app.metadataCache.getFileCache(file);
+      const fm = cache && cache.frontmatter;
+      if (fm && (typeof fm['pdf-source'] === 'string' || typeof fm['annotation-target'] === 'string')) return true;
+    } catch (err) { /* ignore */ }
+    return false;
+  }
+
   findReusableNoteLeaf() {
     const leaves = this.app.workspace.getLeavesOfType('markdown');
     if (this.noteLeaf && leaves.includes(this.noteLeaf)) return this.noteLeaf;
@@ -733,11 +744,21 @@ class PdfPlusReadingNotesPlugin extends Plugin {
   }
   async handleActiveLeafChange() {
     if (this.focusGuard) return;
-    if (!this.settings.autoCreateOnPdfOpen) return;
     const activeFile = this.app.workspace.getActiveFile();
+    const activeLeaf = this.app.workspace.activeLeaf;
+
+    // Track the reading-note pane when the user clicks it.
+    if (activeLeaf && this.isReadingNoteFile(activeFile)) {
+      this.noteLeaf = activeLeaf;
+      return;
+    }
+    if (!this.settings.autoCreateOnPdfOpen) return;
     if (!this.isPdfFile(activeFile)) return;
-    const pdfLeaf = this.app.workspace.activeLeaf;
-    if (!pdfLeaf || !pdfLeaf.view || !pdfLeaf.view.file || pdfLeaf.view.file.path !== activeFile.path) return;
+    if (!activeLeaf || !activeLeaf.view || !activeLeaf.view.file || activeLeaf.view.file.path !== activeFile.path) return;
+
+    const pdfLeaf = activeLeaf;
+    const replacedNoteLeaf = (this.noteLeaf && this.noteLeaf === activeLeaf) ? this.noteLeaf : null;
+
     if (this.settings.onlyWhenPdfPlusAutoEnabled) {
       const enabled = await this.isPdfPlusAutoEnabled();
       if (!enabled) return;
@@ -747,9 +768,44 @@ class PdfPlusReadingNotesPlugin extends Plugin {
     try {
       const result = await this.ensureReadingNote(activeFile, { createIfMissing: true });
       if (!result) return;
+
+      // Case: the user clicked the reading note pane, then clicked a new PDF in the
+      // file explorer. Obsidian replaced the note in that pane with the new PDF.
+      // Restore the two-pane layout by moving the new PDF to the existing PDF pane
+      // and showing the new reading note in the note pane again.
+      if (replacedNoteLeaf) {
+        let oldPdfLeaf = null;
+        try {
+          const pdfLeaves = this.app.workspace.getLeavesOfType('pdf') || [];
+          const candidates = pdfLeaves.filter((leaf) => leaf !== pdfLeaf && leaf.view && leaf.view.file && this.isPdfFile(leaf.view.file));
+          oldPdfLeaf = candidates.find((leaf) => leaf === this.pdfLeaf) || candidates[0] || null;
+        } catch (err) { oldPdfLeaf = null; }
+        if (oldPdfLeaf) {
+          this.focusGuard = true;
+          try {
+            await oldPdfLeaf.openFile(activeFile, { active: true });
+            await replacedNoteLeaf.openFile(result.note, { active: true });
+            this.pdfLeaf = oldPdfLeaf;
+            this.noteLeaf = replacedNoteLeaf;
+            if (typeof this.app.workspace.setActiveLeaf === 'function') {
+              this.app.workspace.setActiveLeaf(oldPdfLeaf, { focus: true });
+            }
+            return;
+          } catch (err) {
+            console.warn('[pdf-plus-reading-notes] could not restore PDF/note layout', err);
+          } finally {
+            setTimeout(() => { this.focusGuard = false; }, 0);
+          }
+        }
+      }
+
       const alreadyOpen = this.app.workspace.getLeavesOfType('markdown')
         .some((leaf) => leaf.view && leaf.view.file && leaf.view.file.path === result.note.path);
-      if (alreadyOpen) return;
+      if (alreadyOpen) {
+        this.pdfLeaf = pdfLeaf;
+        return;
+      }
+      this.pdfLeaf = pdfLeaf;
       this.focusGuard = true;
       try {
         await this.openNoteBesidePdf(activeFile, result.note, pdfLeaf, false);
@@ -762,7 +818,6 @@ class PdfPlusReadingNotesPlugin extends Plugin {
       this.handlingPdfPaths.delete(activeFile.path);
     }
   }
-
   async openReadingNoteForActivePdf() {
     const activeFile = this.app.workspace.getActiveFile();
     if (!this.isPdfFile(activeFile)) {

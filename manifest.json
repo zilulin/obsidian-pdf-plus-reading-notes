@@ -1,7 +1,7 @@
 {
   "id": "pdf-plus-reading-notes",
   "name": "PDF++ Reading Notes",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "minAppVersion": "1.5.0",
   "description": "Create or open a Markdown reading note in a specified folder for the active PDF, so PDF++ auto-copy/paste can paste annotations into it.",
   "author": "zilulin",
